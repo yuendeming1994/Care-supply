@@ -1,0 +1,507 @@
+<script>
+  'use strict';
+
+  const state = {
+    bootstrap: null,
+    siteCode: '',
+    unitCode: '',
+    page: null,
+    customDrafts: [],
+    pendingCustomItems: [],
+    submitting: false,
+  };
+
+  const elements = {};
+
+  document.addEventListener('DOMContentLoaded', initialize);
+
+  async function initialize() {
+    cacheElements();
+    bindEvents();
+    setLoading(true, 'Loading CareSupply…');
+
+    try {
+      state.bootstrap = await callServer('getBootstrap');
+      renderSiteOptions();
+      showLocationView();
+
+      if (!state.bootstrap.sites.length) {
+        showConfigurationNotice('No active locations are configured. Add rows to CS Locations, then reload this page.');
+      }
+    } catch (error) {
+      showLocationView();
+      showConfigurationNotice(getErrorMessage(error));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function cacheElements() {
+    [
+      'loadingOverlay', 'loadingMessage', 'locationView', 'requestView', 'configurationNotice',
+      'locationForm', 'siteSelect', 'unitSelect', 'continueButton', 'changeLocationButton',
+      'selectedSiteName', 'selectedUnitName', 'announcement', 'announcementMessage',
+      'statusCard', 'statusValue', 'statusHelp', 'deadlineValue', 'nextOpenValue',
+      'supplyDateValue', 'requestForm', 'lastUpdatedValue', 'requesterName', 'itemSearch',
+      'historyHeaderOne', 'historyHeaderTwo', 'regularItems', 'noSearchResults',
+      'savedCustomSection', 'savedCustomItems', 'pendingCustomItems', 'customDraftRows',
+      'formNotice', 'submitButton', 'regularItemTemplate', 'savedCustomTemplate',
+      'customDraftTemplate',
+    ].forEach((id) => {
+      elements[id] = document.getElementById(id);
+    });
+  }
+
+  function bindEvents() {
+    elements.siteSelect.addEventListener('change', handleSiteChange);
+    elements.unitSelect.addEventListener('change', updateContinueButton);
+    elements.locationForm.addEventListener('submit', handleLocationSubmit);
+    elements.changeLocationButton.addEventListener('click', showLocationView);
+    elements.itemSearch.addEventListener('input', filterRegularItems);
+    elements.requestForm.addEventListener('submit', handleRequestSubmit);
+  }
+
+  function callServer(functionName, argument) {
+    return new Promise((resolve, reject) => {
+      if (!window.google || !google.script || !google.script.run) {
+        reject(new Error('This page must be opened from the deployed Google Apps Script web app.'));
+        return;
+      }
+
+      const runner = google.script.run
+        .withSuccessHandler(resolve)
+        .withFailureHandler((error) => reject(new Error(getErrorMessage(error))));
+
+      if (argument === undefined) {
+        runner[functionName]();
+        return;
+      }
+      runner[functionName](argument);
+    });
+  }
+
+  function renderSiteOptions() {
+    elements.siteSelect.replaceChildren(createOption('', 'Select site'));
+    state.bootstrap.sites.forEach((site) => {
+      elements.siteSelect.append(createOption(site.siteCode, site.siteName));
+    });
+  }
+
+  function handleSiteChange() {
+    const site = getSelectedSite();
+    elements.unitSelect.replaceChildren(createOption('', 'Select unit'));
+    elements.unitSelect.disabled = !site;
+
+    if (site) {
+      site.units.forEach((unit) => {
+        elements.unitSelect.append(createOption(unit.unitCode, unit.unitName));
+      });
+    }
+    updateContinueButton();
+  }
+
+  function updateContinueButton() {
+    elements.continueButton.disabled = !elements.siteSelect.value || !elements.unitSelect.value;
+  }
+
+  async function handleLocationSubmit(event) {
+    event.preventDefault();
+    if (!elements.siteSelect.value || !elements.unitSelect.value) return;
+
+    state.siteCode = elements.siteSelect.value;
+    state.unitCode = elements.unitSelect.value;
+    setLoading(true, 'Loading the current request…');
+
+    try {
+      state.page = await callServer('getRequestPage', {
+        siteCode: state.siteCode,
+        unitCode: state.unitCode,
+      });
+      state.customDrafts = [createCustomDraft()];
+      state.pendingCustomItems = [];
+      renderRequestPage();
+      showRequestView();
+    } catch (error) {
+      showNotice('error', getErrorMessage(error));
+      showConfigurationNotice(getErrorMessage(error));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function renderRequestPage() {
+    const site = getSelectedSiteByCode(state.siteCode);
+    const unit = site && site.units.find((entry) => entry.unitCode === state.unitCode);
+    const cycle = state.page.cycle;
+    const isOpen = cycle.status === 'OPEN';
+
+    setText(elements.selectedSiteName, site ? site.siteName : state.siteCode);
+    setText(elements.selectedUnitName, unit ? unit.unitName : state.unitCode);
+    setText(elements.statusValue, cycle.status);
+    setText(elements.deadlineValue, cycle.requestDeadline);
+    setText(elements.supplyDateValue, cycle.supplyDate);
+    setText(elements.nextOpenValue, cycle.nextOpenDate ? `Next cycle opens ${cycle.nextOpenDate}` : 'No later open date scheduled');
+    setText(elements.lastUpdatedValue, state.page.updatedAt || 'Not yet saved');
+
+    elements.statusCard.className = `cycle-card status-card ${cycle.status.toLowerCase()}`;
+    setText(
+      elements.statusHelp,
+      cycle.status === 'OPEN'
+        ? 'Editing is available'
+        : cycle.status === 'FINALIZED'
+          ? 'Editing is closed until the next open date'
+          : `Opens ${cycle.openDate}`,
+    );
+
+    elements.announcement.hidden = !state.page.announcement;
+    setText(elements.announcementMessage, state.page.announcement);
+    elements.requesterName.value = state.page.requester || '';
+    elements.itemSearch.value = '';
+
+    renderRegularItems(isOpen);
+    renderSavedCustomItems(isOpen);
+    renderPendingCustomItems(isOpen);
+    renderCustomDrafts(isOpen);
+    setRequestLocked(!isOpen);
+
+    if (isOpen) {
+      showSaveInstruction();
+    } else {
+      showNotice('error', cycle.status === 'FINALIZED'
+        ? 'This request is finalized. Saved quantities remain available for reference.'
+        : `This cycle opens ${cycle.openDate}.`);
+    }
+  }
+
+  function renderRegularItems(isOpen) {
+    elements.regularItems.replaceChildren();
+    const firstItem = state.page.regularItems[0];
+    const historyOne = firstItem && firstItem.history[0];
+    const historyTwo = firstItem && firstItem.history[1];
+    setText(elements.historyHeaderOne, historyOne ? historyOne.date : 'Previous');
+    setText(elements.historyHeaderTwo, historyTwo ? historyTwo.date : 'Earlier');
+
+    state.page.regularItems.forEach((item) => {
+      const row = elements.regularItemTemplate.content.firstElementChild.cloneNode(true);
+      row.dataset.search = `${item.itemId} ${item.product}`.toLocaleLowerCase();
+      setFieldText(row, 'product', item.product);
+      setFieldText(row, 'itemId', item.itemId);
+      setFieldText(row, 'requestUnit', item.requestUnit);
+      setFieldText(row, 'quantityLabel', `Request quantity for ${item.product}`);
+      setFieldText(row, 'currentQuantity', item.currentQuantity);
+      setFieldText(row, 'historyOne', item.history[0] ? item.history[0].quantity : '—');
+      setFieldText(row, 'historyTwo', item.history[1] ? item.history[1].quantity : '—');
+
+      const quantityInput = row.querySelector('[data-field="quantity"]');
+      quantityInput.value = item.quantity;
+      quantityInput.disabled = !isOpen;
+      quantityInput.addEventListener('input', () => {
+        item.quantity = quantityInput.value === '' ? '' : Number(quantityInput.value);
+        clearNotice();
+      });
+
+      const historyOneCell = row.querySelector('[data-field="historyOne"]');
+      const historyTwoCell = row.querySelector('[data-field="historyTwo"]');
+      historyOneCell.dataset.label = historyOne ? historyOne.date : 'Previous';
+      historyTwoCell.dataset.label = historyTwo ? historyTwo.date : 'Earlier';
+      elements.regularItems.append(row);
+    });
+  }
+
+  function renderSavedCustomItems(isOpen) {
+    elements.savedCustomItems.replaceChildren();
+    elements.savedCustomSection.hidden = state.page.customItems.length === 0;
+
+    state.page.customItems.forEach((item) => {
+      const row = elements.savedCustomTemplate.content.firstElementChild.cloneNode(true);
+      const productInput = row.querySelector('[data-field="product"]');
+      const unitInput = row.querySelector('[data-field="requestUnit"]');
+      const quantityInput = row.querySelector('[data-field="quantity"]');
+
+      productInput.value = item.product;
+      unitInput.value = item.requestUnit;
+      quantityInput.value = item.quantity;
+      [productInput, unitInput, quantityInput].forEach((input) => { input.disabled = !isOpen; });
+
+      productInput.addEventListener('input', () => { item.product = productInput.value; clearNotice(); });
+      unitInput.addEventListener('input', () => { item.requestUnit = unitInput.value; clearNotice(); });
+      quantityInput.addEventListener('input', () => {
+        item.quantity = quantityInput.value === '' ? '' : Number(quantityInput.value);
+        clearNotice();
+      });
+      elements.savedCustomItems.append(row);
+    });
+  }
+
+  function renderPendingCustomItems(isOpen) {
+    elements.pendingCustomItems.replaceChildren();
+    elements.pendingCustomItems.hidden = state.pendingCustomItems.length === 0;
+
+    state.pendingCustomItems.forEach((item) => {
+      const row = document.createElement('div');
+      row.className = 'confirmed-item';
+
+      const details = document.createElement('div');
+      const product = document.createElement('strong');
+      const quantity = document.createElement('span');
+      product.textContent = item.product;
+      quantity.textContent = `${item.quantity} ${item.requestUnit}`;
+      details.append(product, quantity);
+
+      const removeButton = document.createElement('button');
+      removeButton.type = 'button';
+      removeButton.textContent = 'Remove';
+      removeButton.disabled = !isOpen;
+      removeButton.addEventListener('click', () => {
+        state.pendingCustomItems = state.pendingCustomItems.filter((entry) => entry.clientId !== item.clientId);
+        renderPendingCustomItems(true);
+        clearNotice();
+      });
+
+      row.append(details, removeButton);
+      elements.pendingCustomItems.append(row);
+    });
+  }
+
+  function renderCustomDrafts(isOpen) {
+    ensureTrailingBlankDraft();
+    elements.customDraftRows.replaceChildren();
+    state.customDrafts.forEach((draft) => appendCustomDraftRow(draft, isOpen));
+  }
+
+  function appendCustomDraftRow(draft, isOpen) {
+    const row = elements.customDraftTemplate.content.firstElementChild.cloneNode(true);
+    const productInput = row.querySelector('[data-field="product"]');
+    const unitInput = row.querySelector('[data-field="requestUnit"]');
+    const quantityInput = row.querySelector('[data-field="quantity"]');
+    const addButton = row.querySelector('[data-action="add"]');
+
+    productInput.value = draft.product;
+    unitInput.value = draft.requestUnit;
+    quantityInput.value = draft.quantity;
+    [productInput, unitInput, quantityInput, addButton].forEach((control) => { control.disabled = !isOpen; });
+
+    productInput.addEventListener('input', () => updateDraft(draft, 'product', productInput.value, isOpen));
+    unitInput.addEventListener('input', () => updateDraft(draft, 'requestUnit', unitInput.value, isOpen));
+    quantityInput.addEventListener('input', () => updateDraft(draft, 'quantity', quantityInput.value, isOpen));
+    addButton.addEventListener('click', () => addCustomItem(draft, isOpen));
+    elements.customDraftRows.append(row);
+  }
+
+  function updateDraft(draft, field, value, isOpen) {
+    draft[field] = field === 'quantity' ? value : value;
+    clearNotice();
+    const isLast = state.customDrafts[state.customDrafts.length - 1].clientId === draft.clientId;
+    if (isLast && draftHasInput(draft)) {
+      const trailingDraft = createCustomDraft();
+      state.customDrafts.push(trailingDraft);
+      appendCustomDraftRow(trailingDraft, isOpen);
+    }
+  }
+
+  function addCustomItem(draft, isOpen) {
+    const product = String(draft.product || '').trim();
+    const requestUnit = String(draft.requestUnit || '').trim();
+    const quantity = Number(draft.quantity);
+    if (!product || !requestUnit || !Number.isInteger(quantity) || quantity < 1 || quantity > 100000) {
+      showNotice('error', 'Enter an item name, unit, and whole-number quantity before adding it.');
+      return;
+    }
+
+    state.pendingCustomItems.push({
+      clientId: draft.clientId,
+      product,
+      requestUnit,
+      quantity,
+    });
+    state.customDrafts = state.customDrafts.filter((entry) => entry.clientId !== draft.clientId);
+    ensureTrailingBlankDraft();
+    renderPendingCustomItems(isOpen);
+    renderCustomDrafts(isOpen);
+    clearNotice();
+  }
+
+  async function handleRequestSubmit(event) {
+    event.preventDefault();
+    if (!state.page || state.page.cycle.status !== 'OPEN' || state.submitting) return;
+
+    const requesterName = elements.requesterName.value.trim();
+    if (!requesterName) {
+      showNotice('error', 'Enter your name before updating the request.');
+      elements.requesterName.focus();
+      return;
+    }
+
+    const unconfirmedDraft = state.customDrafts.find(draftHasInput);
+    if (unconfirmedDraft) {
+      showNotice('error', 'A non-listed item has not been added. Complete it and select Add item, or clear the row.');
+      return;
+    }
+
+    const invalidRegular = state.page.regularItems.find((item) => !isValidQuantity(item.quantity, false));
+    if (invalidRegular) {
+      showNotice('error', `Enter a whole-number quantity for ${invalidRegular.product}.`);
+      return;
+    }
+    const invalidCustom = state.page.customItems.find((item) =>
+      !String(item.product || '').trim()
+      || !String(item.requestUnit || '').trim()
+      || !isValidQuantity(item.quantity, true));
+    if (invalidCustom) {
+      showNotice('error', 'Complete every saved non-listed item with a name, unit, and quantity greater than 0.');
+      return;
+    }
+
+    const payload = {
+      siteCode: state.siteCode,
+      unitCode: state.unitCode,
+      cycleId: state.page.cycle.cycleId,
+      requesterName,
+      regularItems: state.page.regularItems.map((item) => ({
+        itemId: item.itemId,
+        quantity: Number(item.quantity),
+      })),
+      customItems: [
+        ...state.page.customItems.map((item) => ({
+          itemId: item.itemId,
+          product: item.product.trim(),
+          requestUnit: item.requestUnit.trim(),
+          quantity: Number(item.quantity),
+        })),
+        ...state.pendingCustomItems.map((item) => ({
+          product: item.product,
+          requestUnit: item.requestUnit,
+          quantity: item.quantity,
+        })),
+      ],
+    };
+
+    setSubmitting(true);
+    try {
+      const result = await callServer('saveRequest', payload);
+      state.page = result.page;
+      state.customDrafts = [createCustomDraft()];
+      state.pendingCustomItems = [];
+      renderRequestPage();
+      showNotice('success', 'Request confirmed. The saved quantities are now shown under Current.');
+    } catch (error) {
+      showNotice('error', `${getErrorMessage(error)} Current values were not changed in this page.`);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  function filterRegularItems() {
+    const query = elements.itemSearch.value.trim().toLocaleLowerCase();
+    let visibleCount = 0;
+    elements.regularItems.querySelectorAll('.table-row').forEach((row) => {
+      const matches = !query || row.dataset.search.includes(query);
+      row.hidden = !matches;
+      if (matches) visibleCount += 1;
+    });
+    elements.noSearchResults.hidden = visibleCount > 0;
+  }
+
+  function setRequestLocked(locked) {
+    elements.requesterName.disabled = locked;
+    elements.submitButton.disabled = locked || state.submitting;
+  }
+
+  function setSubmitting(submitting) {
+    state.submitting = submitting;
+    elements.submitButton.disabled = submitting || !state.page || state.page.cycle.status !== 'OPEN';
+    elements.submitButton.textContent = submitting ? 'Updating…' : 'Update request';
+  }
+
+  function showLocationView() {
+    elements.locationView.hidden = false;
+    elements.requestView.hidden = true;
+    clearNotice();
+  }
+
+  function showRequestView() {
+    elements.locationView.hidden = true;
+    elements.requestView.hidden = false;
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }
+
+  function showConfigurationNotice(message) {
+    elements.configurationNotice.hidden = false;
+    elements.configurationNotice.textContent = message;
+  }
+
+  function showNotice(kind, message) {
+    const paragraph = document.createElement('p');
+    paragraph.className = `form-notice ${kind}`;
+    paragraph.textContent = message;
+    elements.formNotice.replaceChildren(paragraph);
+  }
+
+  function showSaveInstruction() {
+    const paragraph = document.createElement('p');
+    paragraph.className = 'save-note';
+    paragraph.textContent = 'Current values change only after the spreadsheet confirms the save.';
+    elements.formNotice.replaceChildren(paragraph);
+  }
+
+  function clearNotice() {
+    if (state.page && state.page.cycle.status === 'OPEN') showSaveInstruction();
+  }
+
+  function setLoading(loading, message) {
+    if (message) elements.loadingMessage.textContent = message;
+    elements.loadingOverlay.hidden = !loading;
+  }
+
+  function getSelectedSite() {
+    return getSelectedSiteByCode(elements.siteSelect.value);
+  }
+
+  function getSelectedSiteByCode(siteCode) {
+    return state.bootstrap && state.bootstrap.sites.find((site) => site.siteCode === siteCode);
+  }
+
+  function createOption(value, label) {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = label;
+    return option;
+  }
+
+  function createCustomDraft() {
+    const randomId = window.crypto && crypto.randomUUID
+      ? crypto.randomUUID()
+      : `draft-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    return { clientId: randomId, product: '', requestUnit: '', quantity: '' };
+  }
+
+  function ensureTrailingBlankDraft() {
+    const last = state.customDrafts[state.customDrafts.length - 1];
+    if (!last || draftHasInput(last)) state.customDrafts.push(createCustomDraft());
+  }
+
+  function draftHasInput(draft) {
+    return Boolean(String(draft.product || '').trim() || String(draft.requestUnit || '').trim() || String(draft.quantity || '').trim());
+  }
+
+  function isValidQuantity(value, requirePositive) {
+    const quantity = Number(value);
+    return Number.isInteger(quantity)
+      && quantity >= (requirePositive ? 1 : 0)
+      && quantity <= 100000;
+  }
+
+  function setFieldText(container, field, value) {
+    setText(container.querySelector(`[data-field="${field}"]`), value);
+  }
+
+  function setText(element, value) {
+    element.textContent = value === null || value === undefined ? '' : String(value);
+  }
+
+  function getErrorMessage(error) {
+    if (!error) return 'An unexpected error occurred.';
+    if (typeof error === 'string') return error;
+    return error.message || String(error);
+  }
+</script>

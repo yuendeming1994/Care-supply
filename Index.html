@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <base target="_top">
+    <?!= include('Stylesheet'); ?>
+  </head>
+  <body>
+    <div id="loadingOverlay" class="loading-overlay" role="status" aria-live="polite">
+      <div class="spinner" aria-hidden="true"></div>
+      <p id="loadingMessage">Loading CareSupply…</p>
+    </div>
+
+    <main id="locationView" class="location-shell" hidden>
+      <section class="location-card" aria-labelledby="locationTitle">
+        <div class="brand-mark" aria-hidden="true">CS</div>
+        <p class="eyebrow">CareSupply</p>
+        <h1 id="locationTitle">Open your unit request</h1>
+        <p class="lede">Choose the care site and unit before entering the medical supply request.</p>
+
+        <div id="configurationNotice" class="configuration-notice" hidden></div>
+
+        <form id="locationForm" class="location-form">
+          <label>
+            Site
+            <select id="siteSelect" required>
+              <option value="">Select site</option>
+            </select>
+          </label>
+          <label>
+            Unit
+            <select id="unitSelect" required disabled>
+              <option value="">Select unit</option>
+            </select>
+          </label>
+          <button id="continueButton" class="primary-button" type="submit" disabled>
+            Continue to request
+          </button>
+        </form>
+      </section>
+    </main>
+
+    <main id="requestView" class="app-shell" hidden>
+      <header class="app-header">
+        <div class="header-inner">
+          <div>
+            <p class="eyebrow">CareSupply</p>
+            <h1>Medical request</h1>
+          </div>
+          <button id="changeLocationButton" class="location-button" type="button">
+            <span id="selectedSiteName"></span>
+            <strong id="selectedUnitName"></strong>
+            <small>Change</small>
+          </button>
+        </div>
+      </header>
+
+      <div class="page-content">
+        <section id="announcement" class="announcement" aria-label="Announcement" hidden>
+          <span class="announcement-label">Unit notice</span>
+          <p id="announcementMessage"></p>
+        </section>
+
+        <section class="cycle-grid" aria-label="Request cycle">
+          <article id="statusCard" class="cycle-card status-card">
+            <span>Request status</span>
+            <strong><i aria-hidden="true"></i><span id="statusValue">—</span></strong>
+            <small id="statusHelp"></small>
+          </article>
+          <article class="cycle-card">
+            <span>Request deadline</span>
+            <strong id="deadlineValue">—</strong>
+            <small id="nextOpenValue"></small>
+          </article>
+          <article class="cycle-card">
+            <span>Next supply date</span>
+            <strong id="supplyDateValue">—</strong>
+            <small>Scheduled fulfillment date</small>
+          </article>
+        </section>
+
+        <form id="requestForm" novalidate>
+          <section class="panel request-details" aria-labelledby="requestDetailsTitle">
+            <div class="section-heading">
+              <div>
+                <p class="section-kicker">Request details</p>
+                <h2 id="requestDetailsTitle">Who is updating this request?</h2>
+              </div>
+              <p class="last-updated">Last saved <strong id="lastUpdatedValue">Not yet saved</strong></p>
+            </div>
+            <label class="requester-field">
+              Requester name
+              <input id="requesterName" autocomplete="name" maxlength="100" placeholder="Enter your full name" required>
+            </label>
+          </section>
+
+          <section class="panel items-panel" aria-labelledby="regularItemsTitle">
+            <div class="section-heading items-heading">
+              <div>
+                <p class="section-kicker">Regular items</p>
+                <h2 id="regularItemsTitle">Enter this cycle’s quantities</h2>
+              </div>
+              <label class="search-field">
+                <span class="sr-only">Search regular items</span>
+                <input id="itemSearch" type="search" placeholder="Search items">
+              </label>
+            </div>
+
+            <div class="request-table" role="table" aria-label="Regular medical items">
+              <div class="table-header" role="row">
+                <span role="columnheader">Product</span>
+                <span role="columnheader">Unit</span>
+                <span role="columnheader">Request qty</span>
+                <span role="columnheader">Current</span>
+                <span id="historyHeaderOne" role="columnheader">History</span>
+                <span id="historyHeaderTwo" role="columnheader">History</span>
+              </div>
+              <div id="regularItems"></div>
+            </div>
+            <p id="noSearchResults" class="empty-state" hidden>No regular items match your search.</p>
+          </section>
+
+          <section class="panel custom-panel" aria-labelledby="customItemsTitle">
+            <div class="section-heading">
+              <div>
+                <p class="section-kicker">Non-listed items</p>
+                <h2 id="customItemsTitle">Request something not shown above</h2>
+              </div>
+              <p class="section-help">Complete a row, then select Add item.</p>
+            </div>
+
+            <div id="savedCustomSection" class="saved-custom-section" hidden>
+              <p class="subsection-label">Already saved in this cycle</p>
+              <div id="savedCustomItems" class="saved-custom-items"></div>
+            </div>
+
+            <div id="pendingCustomItems" class="confirmed-items" aria-label="Items ready to submit" hidden></div>
+            <div id="customDraftRows" class="custom-rows"></div>
+          </section>
+
+          <div class="submit-bar">
+            <div id="formNotice" aria-live="polite">
+              <p class="save-note">Current values change only after the spreadsheet confirms the save.</p>
+            </div>
+            <button id="submitButton" class="primary-button submit-button" type="submit">
+              Update request
+            </button>
+          </div>
+        </form>
+      </div>
+    </main>
+
+    <template id="regularItemTemplate">
+      <div class="table-row" role="row">
+        <div class="product-cell" role="cell">
+          <strong data-field="product"></strong>
+          <small data-field="itemId"></small>
+        </div>
+        <span class="unit-cell" role="cell" data-label="Unit" data-field="requestUnit"></span>
+        <label class="quantity-cell" data-label="Request qty">
+          <span class="sr-only" data-field="quantityLabel"></span>
+          <input data-field="quantity" type="number" min="0" max="100000" step="1" inputmode="numeric">
+        </label>
+        <strong class="current-cell" role="cell" data-label="Current" data-field="currentQuantity"></strong>
+        <span role="cell" data-label="Previous" data-field="historyOne"></span>
+        <span role="cell" data-label="Earlier" data-field="historyTwo"></span>
+      </div>
+    </template>
+
+    <template id="savedCustomTemplate">
+      <div class="saved-custom-row">
+        <label>
+          Item name
+          <input data-field="product" maxlength="160">
+        </label>
+        <label>
+          Unit
+          <input data-field="requestUnit" maxlength="60">
+        </label>
+        <label>
+          Qty
+          <input data-field="quantity" type="number" min="1" max="100000" step="1" inputmode="numeric">
+        </label>
+      </div>
+    </template>
+
+    <template id="customDraftTemplate">
+      <div class="custom-row">
+        <label>
+          Item name
+          <input data-field="product" maxlength="160" placeholder="e.g. specific dressing">
+        </label>
+        <label>
+          Unit
+          <input data-field="requestUnit" maxlength="60" placeholder="box / each">
+        </label>
+        <label>
+          Qty
+          <input data-field="quantity" type="number" min="1" max="100000" step="1" inputmode="numeric" placeholder="0">
+        </label>
+        <button class="secondary-button" data-action="add" type="button">Add item</button>
+      </div>
+    </template>
+
+    <?!= include('JavaScript'); ?>
+  </body>
+</html>
